@@ -25,6 +25,10 @@ var tests = new (string Name, Func<Task> Run)[]
     ("VR launch leaves the library path alone for a packaged 2.x runtime", PackagedRuntimeKeepsLibraryPath),
     ("ARM64 discovery selects a native engine and rejects x86 payloads", Arm64DiscoverySelectsNativeEngine),
     ("update service applies file and extract manifest entries", UpdateServiceAppliesManifest),
+    ("update service replaces a symlink, not its target", UpdateReplacesSymlink),
+    ("a failed download leaves the installed files alone", FailedUpdateChangesNothing),
+    ("a stalled download fails instead of hanging", StalledDownloadFails),
+    ("the last update error is read from the helper log", LastUpdateErrorIsRead),
     ("ARM64 updater rejects legacy binaries and accepts compatible records", Arm64UpdaterFiltersExecutableEntries),
     ("update checks detect bucket changes without downloading payloads", UpdateChecksDetectChanges)
 };
@@ -675,6 +679,96 @@ static async Task UpdateServiceAppliesManifest()
     AssertEqual(1, deletedDestinationExtract.Checked);
     AssertEqual(1, deletedDestinationExtract.Updated);
     AssertEqual("pak", await File.ReadAllTextAsync(Path.Combine(target, "mods-out-copy", "sample", "pak0.pak")));
+}
+
+static async Task UpdateReplacesSymlink()
+{
+    if (OperatingSystem.IsWindows())
+    {
+        return;
+    }
+
+    var source = CreateTempDirectory();
+    var target = CreateTempDirectory();
+    var runtime = Path.Combine(CreateTempDirectory(), "vkquake");
+    File.WriteAllText(runtime, "deployed");
+    File.WriteAllText(Path.Combine(source, "engine"), "new");
+    var link = Path.Combine(target, "engine");
+    File.CreateSymbolicLink(link, runtime);
+    File.WriteAllText(Path.Combine(source, "manifest.tsv"), $"{await Sha256(Path.Combine(source, "engine"))}\tfile\tengine\tengine");
+    await new UpdateService().RunAsync(new UpdateOptions(target, new Uri(source + Path.DirectorySeparatorChar).AbsoluteUri));
+    AssertEqual("new", File.ReadAllText(link));
+    AssertTrue(new FileInfo(link).LinkTarget is null, "the link should have been replaced");
+    AssertEqual("deployed", File.ReadAllText(runtime));
+
+    // The same with the download on another filesystem, where a plain move copies.
+    if (Directory.Exists("/dev/shm"))
+    {
+        var other = Path.Combine("/dev/shm", "qsl-test-" + Guid.NewGuid().ToString("N"));
+        File.WriteAllText(other, "newer");
+        File.Delete(link);
+        File.CreateSymbolicLink(link, runtime);
+        UpdateService.ReplaceFile(other, link);
+        AssertEqual("newer", File.ReadAllText(link));
+        AssertEqual("deployed", File.ReadAllText(runtime));
+    }
+}
+
+static async Task FailedUpdateChangesNothing()
+{
+    var source = CreateTempDirectory();
+    var target = CreateTempDirectory();
+    File.WriteAllText(Path.Combine(source, "one"), "new one");
+    File.WriteAllText(Path.Combine(source, "two"), "damaged");
+    File.WriteAllText(Path.Combine(target, "one"), "old one");
+    File.WriteAllText(Path.Combine(target, "two"), "old two");
+    File.WriteAllText(Path.Combine(source, "manifest.tsv"),
+        $"{await Sha256(Path.Combine(source, "one"))}\tfile\tone\tone\n{new string('0', 64)}\tfile\ttwo\ttwo");
+    var failed = false;
+    try
+    {
+        await new UpdateService().RunAsync(new UpdateOptions(target, new Uri(source + Path.DirectorySeparatorChar).AbsoluteUri));
+    }
+    catch (InvalidOperationException)
+    {
+        failed = true;
+    }
+
+    AssertTrue(failed, "a checksum mismatch should fail the update");
+    AssertEqual("old one", File.ReadAllText(Path.Combine(target, "one")));
+    AssertEqual("old two", File.ReadAllText(Path.Combine(target, "two")));
+    AssertEqual(0, Directory.GetDirectories(Path.Combine(target, ".quakespasmvr-updater")).Length);
+}
+
+static async Task StalledDownloadFails()
+{
+    var pipe = new System.IO.Pipelines.Pipe();
+    await pipe.Writer.WriteAsync(new byte[1000]);
+    var failed = false;
+    try
+    {
+        await UpdateService.CopyWithStallTimeoutAsync(pipe.Reader.AsStream(), new MemoryStream(), TimeSpan.FromMilliseconds(200), CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+    }
+    catch (IOException)
+    {
+        failed = true;
+    }
+
+    AssertTrue(failed, "a stalled transfer should raise a retryable error");
+}
+
+static Task LastUpdateErrorIsRead()
+{
+    var target = CreateTempDirectory();
+    AssertEqual("", UpdateHelperService.ReadLastError(target));
+    Directory.CreateDirectory(Path.Combine(target, ".quakespasmvr-updater"));
+    var log = UpdateHelperService.GetLogPath(target);
+    File.WriteAllText(log, "[t] QuakeSpasmLauncher.UpdateHelper started.\n[t] ERROR: disk full\n   at X\n");
+    AssertEqual("disk full", UpdateHelperService.ReadLastError(target));
+    File.AppendAllText(log, "[t] QuakeSpasmLauncher.UpdateHelper started.\n[t] Update completed.\n");
+    AssertEqual("", UpdateHelperService.ReadLastError(target));
+    return Task.CompletedTask;
 }
 
 static async Task Arm64UpdaterFiltersExecutableEntries()

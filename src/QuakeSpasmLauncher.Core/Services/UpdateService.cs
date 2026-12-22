@@ -133,10 +133,21 @@ public sealed class UpdateService
         var targetDirectory = Path.GetFullPath(options.TargetDirectory);
         Directory.CreateDirectory(targetDirectory);
 
-        var tempDirectory = Path.Combine(Path.GetTempPath(), "quakespasmvr-update-" + Guid.NewGuid().ToString("N"));
+        // Download beside the install, not into the system temp folder, which
+        // may be another filesystem (or a small one held in memory).
         var stateDirectory = Path.Combine(targetDirectory, ".quakespasmvr-updater");
+        var tempDirectory = Path.Combine(stateDirectory, "download-" + Guid.NewGuid().ToString("N"));
+        if (Directory.Exists(stateDirectory))
+        {
+            // Left behind by an update that was killed.
+            foreach (var abandoned in Directory.GetDirectories(stateDirectory, "download-*")
+                         .Where(path => Directory.GetLastWriteTimeUtc(path) < DateTime.UtcNow.AddDays(-1)))
+            {
+                Directory.Delete(abandoned, recursive: true);
+            }
+        }
+
         Directory.CreateDirectory(tempDirectory);
-        Directory.CreateDirectory(stateDirectory);
 
         try
         {
@@ -144,6 +155,20 @@ public sealed class UpdateService
             var checkedCount = 0;
             var updatedCount = 0;
             var runtimeIdentifier = ResolveRuntimeIdentifier(options.RuntimeIdentifier);
+
+            // Fetch and verify every program file before replacing any, so a
+            // failed download never leaves a mix of two versions.
+            foreach (var entry in manifest)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (entry.Action == "file" && AppliesToRuntime(entry, runtimeIdentifier) &&
+                    IsSafeRelativePath(entry.SourcePath) && IsSafeRelativePath(entry.DestinationPath) &&
+                    !await IsFileCurrentAsync(targetDirectory, entry, cancellationToken).ConfigureAwait(false))
+                {
+                    await DownloadEntryAsync(baseUrl, tempDirectory, entry, entry.ExpectedHash.ToLowerInvariant(), cancellationToken).ConfigureAwait(false);
+                    progress?.Report($"downloaded: {entry.DestinationPath}");
+                }
+            }
 
             foreach (var entry in manifest)
             {
@@ -223,6 +248,40 @@ public sealed class UpdateService
         }
     }
 
+    private static string GetDownloadPath(string tempDirectory, ManifestEntry entry) =>
+        Path.Combine(tempDirectory, entry.SourcePath);
+
+    private async Task<string> DownloadEntryAsync(
+        string baseUrl,
+        string tempDirectory,
+        ManifestEntry entry,
+        string expectedHash,
+        CancellationToken cancellationToken)
+    {
+        var downloadPath = GetDownloadPath(tempDirectory, entry);
+        Directory.CreateDirectory(Path.GetDirectoryName(downloadPath) ?? tempDirectory);
+        await FetchFileAsync(BuildManifestFileUri(baseUrl, entry.SourcePath, expectedHash), downloadPath, cancellationToken).ConfigureAwait(false);
+        await VerifyHashAsync(downloadPath, expectedHash, entry.SourcePath, cancellationToken).ConfigureAwait(false);
+        return downloadPath;
+    }
+
+    // Moving across filesystems copies into an existing destination: through a
+    // symlink into whatever it points at, and over a library in use. Bring the
+    // file next to the destination first, then rename it into place.
+    public static void ReplaceFile(string source, string destination)
+    {
+        var staged = destination + ".update-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            File.Move(source, staged);
+            File.Move(staged, destination, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(staged);
+        }
+    }
+
     private async Task<bool> ProcessFileEntryAsync(
         string baseUrl,
         string targetDirectory,
@@ -240,13 +299,15 @@ public sealed class UpdateService
             return false;
         }
 
-        var downloadPath = Path.Combine(tempDirectory, entry.SourcePath);
-        Directory.CreateDirectory(Path.GetDirectoryName(downloadPath) ?? tempDirectory);
-        await FetchFileAsync(BuildManifestFileUri(baseUrl, entry.SourcePath, expectedHash), downloadPath, cancellationToken).ConfigureAwait(false);
-        await VerifyHashAsync(downloadPath, expectedHash, entry.SourcePath, cancellationToken).ConfigureAwait(false);
+        // Usually fetched already; the same source may serve two destinations.
+        var downloadPath = GetDownloadPath(tempDirectory, entry);
+        if (!File.Exists(downloadPath))
+        {
+            await DownloadEntryAsync(baseUrl, tempDirectory, entry, expectedHash, cancellationToken).ConfigureAwait(false);
+        }
 
         Directory.CreateDirectory(Path.GetDirectoryName(destination) ?? targetDirectory);
-        File.Move(downloadPath, destination, overwrite: true);
+        ReplaceFile(downloadPath, destination);
         EnsureExecutableBitIfNeeded(destination, entry.DestinationPath);
         progress?.Report($"updated: {entry.DestinationPath}");
         return true;
@@ -270,13 +331,11 @@ public sealed class UpdateService
             return false;
         }
 
-        var downloadPath = Path.Combine(tempDirectory, entry.SourcePath);
-        Directory.CreateDirectory(Path.GetDirectoryName(downloadPath) ?? tempDirectory);
-        await FetchFileAsync(BuildManifestFileUri(baseUrl, entry.SourcePath, expectedHash), downloadPath, cancellationToken).ConfigureAwait(false);
-        await VerifyHashAsync(downloadPath, expectedHash, entry.SourcePath, cancellationToken).ConfigureAwait(false);
+        var downloadPath = await DownloadEntryAsync(baseUrl, tempDirectory, entry, expectedHash, cancellationToken).ConfigureAwait(false);
 
         Directory.CreateDirectory(destination);
         ExtractZipSafely(downloadPath, destination);
+        File.Delete(downloadPath);
         await File.WriteAllTextAsync(marker, expectedHash, cancellationToken).ConfigureAwait(false);
         progress?.Report($"extracted: {entry.SourcePath} -> {entry.DestinationPath}");
         return true;
@@ -468,9 +527,39 @@ public sealed class UpdateService
         {
             await using var stream = await _httpClient.GetStreamAsync(uri, cancellationToken).ConfigureAwait(false);
             await using var output = File.Create(outputPath);
-            await stream.CopyToAsync(output, cancellationToken).ConfigureAwait(false);
+            await CopyWithStallTimeoutAsync(stream, output, StallTimeout, cancellationToken).ConfigureAwait(false);
             return true;
         }, cancellationToken).ConfigureAwait(false);
+    }
+
+    // HttpClient.Timeout ends once the headers arrive; without this a transfer
+    // that stops halfway would wait forever.
+    private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(60);
+
+    public static async Task CopyWithStallTimeoutAsync(Stream input, Stream output, TimeSpan stallTimeout, CancellationToken cancellationToken)
+    {
+        var buffer = new byte[81920];
+        using var stall = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        while (true)
+        {
+            stall.CancelAfter(stallTimeout);
+            int read;
+            try
+            {
+                read = await input.ReadAsync(buffer, stall.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new IOException("The download stopped making progress.");
+            }
+
+            if (read == 0)
+            {
+                return;
+            }
+
+            await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+        }
     }
 
     // The bucket's CDN occasionally answers 5xx or drops a transfer. Retry

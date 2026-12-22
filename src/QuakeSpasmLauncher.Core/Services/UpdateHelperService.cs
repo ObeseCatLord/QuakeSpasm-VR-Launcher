@@ -68,6 +68,37 @@ public sealed class UpdateHelperService
         }
     }
 
+    public static string GetLogPath(string targetDirectory) =>
+        Path.Combine(targetDirectory, ".quakespasmvr-updater", "update-helper.log");
+
+    // The error of the most recent helper run in the log, or "" if it succeeded.
+    public static string ReadLastError(string targetDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(targetDirectory) || !File.Exists(GetLogPath(targetDirectory)))
+        {
+            return "";
+        }
+
+        const string marker = "] ERROR: ";
+        var error = "";
+        // The helper may still hold the log open while it restarts this program.
+        using var stream = new FileStream(GetLogPath(targetDirectory), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(stream);
+        while (reader.ReadLine() is { } line)
+        {
+            if (line.EndsWith("QuakeSpasmLauncher.UpdateHelper started.", StringComparison.Ordinal))
+            {
+                error = "";
+            }
+            else if (error.Length == 0 && line.IndexOf(marker, StringComparison.Ordinal) is var index and >= 0)
+            {
+                error = line[(index + marker.Length)..];
+            }
+        }
+
+        return error;
+    }
+
     public static string? FindHelperExecutable(string appDirectory)
     {
         var fileName = OperatingSystem.IsWindows() ? "QuakeSpasmLauncher.UpdateHelper.exe" : "QuakeSpasmLauncher.UpdateHelper";

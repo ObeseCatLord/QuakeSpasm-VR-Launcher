@@ -126,6 +126,7 @@ public sealed class MainWindow : Window
         {
             _updateCheckTimer.Start();
             QueueUpdateCheck();
+            ShowFailedUpdate();
         };
         _updateCheckTimer.Tick += (_, _) =>
         {
@@ -516,16 +517,39 @@ public sealed class MainWindow : Window
         _status.Text = "Settings saved.";
     }
 
+    // The helper runs while this window is closed, so its error is only in its log.
+    private void ShowFailedUpdate()
+    {
+        try
+        {
+            var error = UpdateHelperService.ReadLastError(_settings.GameDirectory);
+            if (error.Length > 0)
+            {
+                _status.Text = "The last update failed: " + error;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+        }
+    }
+
     private void LaunchClicked()
     {
-        ReadControlsIntoSettings();
-        EnsureGlobalConfigIfEnabled();
-        NormalizeSavedServers(includeCurrentServer: false);
-        var command = _commandBuilder.Build(_settings);
-        _settingsStore.Save(_settings);
-        var process = _processLauncher.Start(command);
-        TrackLaunchedProcess(process);
-        _status.Text = $"Started {Path.GetFileName(command.ExecutablePath)} with PID {process.Id}.";
+        try
+        {
+            ReadControlsIntoSettings();
+            EnsureGlobalConfigIfEnabled();
+            NormalizeSavedServers(includeCurrentServer: false);
+            var command = _commandBuilder.Build(_settings);
+            _settingsStore.Save(_settings);
+            var process = _processLauncher.Start(command);
+            TrackLaunchedProcess(process);
+            _status.Text = $"Started {Path.GetFileName(command.ExecutablePath)} with PID {process.Id}.";
+        }
+        catch (Exception ex)
+        {
+            _status.Text = "Could not launch: " + ex.Message;
+        }
     }
 
     private Control BuildServerPicker()
@@ -773,8 +797,29 @@ public sealed class MainWindow : Window
 
     private async Task RunUpdateClickedAsync()
     {
-        ReadControlsIntoSettings();
-        _settingsStore.Save(_settings);
+        try
+        {
+            ReadControlsIntoSettings();
+            _settingsStore.Save(_settings);
+        }
+        catch (Exception ex)
+        {
+            _status.Text = "Could not save settings: " + ex.Message;
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(_settings.GameDirectory) || string.IsNullOrWhiteSpace(_settings.UpdateBaseUrl))
+        {
+            _status.Text = "Set the game folder and update URL first.";
+            return;
+        }
+
+        if (_runningProcesses.Count > 0)
+        {
+            _status.Text = "Close the game before updating.";
+            return;
+        }
+
         _updating = true;
         _updateCheckCancellation?.Cancel();
         _updateCheckCancellation = null;
@@ -783,7 +828,7 @@ public sealed class MainWindow : Window
         _updateLog.Text = "";
         try
         {
-            var helperLogPath = Path.Combine(_settings.GameDirectory, ".quakespasmvr-updater", "update-helper.log");
+            var helperLogPath = UpdateHelperService.GetLogPath(_settings.GameDirectory);
             var helperResult = _updateHelper.StartFromTemporaryCopy(new UpdateHelperStartOptions(
                 _settings.GameDirectory,
                 _settings.UpdateBaseUrl,
