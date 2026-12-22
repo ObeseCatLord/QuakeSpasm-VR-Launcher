@@ -56,15 +56,15 @@ public sealed class GlobalConfigService
 
         if (!profile.IsEmpty)
         {
-            var updated = ImportNewerModConfig(profile, settings.GameDirectory, path);
+            // The engine keeps this file current (-writepostcfg). A mod's own
+            // config.cfg, however new, must not replace these settings.
             ApplyLauncherDefaults(profile, settings, forcePlayerName: !string.IsNullOrWhiteSpace(settings.PlayerName));
             if (!string.IsNullOrWhiteSpace(settings.PlayerName))
             {
-                updated |= profile.ForceCvar("_cl_name", settings.PlayerName.Trim());
+                profile.ForceCvar("_cl_name", settings.PlayerName.Trim());
             }
 
-            updated |= WriteProfileIfChanged(path, profile);
-
+            WriteProfileIfChanged(path, profile);
             return path;
         }
 
@@ -211,25 +211,6 @@ public sealed class GlobalConfigService
     private static string QuoteQuakeString(string value)
     {
         return "\"" + value.Replace("\"", "\\\"", StringComparison.Ordinal) + "\"";
-    }
-
-    private static bool ImportNewerModConfig(QuakeConfigProfile profile, string gameDirectory, string globalConfigPath)
-    {
-        var sourceConfig = FindNewestModConfig(gameDirectory);
-        if (sourceConfig is null ||
-            File.GetLastWriteTimeUtc(sourceConfig) <= File.GetLastWriteTimeUtc(globalConfigPath))
-        {
-            return false;
-        }
-
-        var sourceProfile = ReadProfile(sourceConfig);
-        if (sourceProfile.IsEmpty)
-        {
-            return false;
-        }
-
-        profile.MergeFrom(sourceProfile);
-        return true;
     }
 
     private static void ApplyLauncherDefaults(QuakeConfigProfile profile, LauncherSettings settings, bool forcePlayerName)
@@ -535,7 +516,10 @@ public sealed class GlobalConfigService
                 return;
             }
 
-            if (IsPersistentStateCommand(command))
+            // Cvars a mod or the player created: the command recreates them.
+            if (IsPersistentStateCommand(command) ||
+                (tokens.Count >= 3 && (command.Equals("seta", StringComparison.OrdinalIgnoreCase) ||
+                                       command.Equals("set", StringComparison.OrdinalIgnoreCase))))
             {
                 AddExtraCommand(CommandLine.Join(tokens));
                 return;

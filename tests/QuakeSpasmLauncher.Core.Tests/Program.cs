@@ -17,7 +17,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("global postcfg is generated and parsed", GlobalPostConfigSync),
     ("global cfg imports mod config for cross-mod persistence", GlobalConfigImportsModConfig),
     ("global cfg synchronizes active mod changes", GlobalConfigSynchronizesActiveModChanges),
-    ("stale global cfg imports newest mod before launch", StaleGlobalConfigImportsNewestMod),
+    ("a newer mod config does not replace the global cfg", NewerModConfigKeepsGlobalConfig),
     ("existing minimal global cfg is preserved", ExistingMinimalGlobalConfigIsPreserved),
     ("game locator checks published launcher parent", GameLocatorChecksParent),
     ("update helper finds platform executables", UpdateHelperFindsPlatformExecutables),
@@ -402,7 +402,7 @@ static Task ExistingMinimalGlobalConfigIsPreserved()
     return Task.CompletedTask;
 }
 
-static Task StaleGlobalConfigImportsNewestMod()
+static Task NewerModConfigKeepsGlobalConfig()
 {
     var temp = CreateTempDirectory();
     var globalPath = Path.Combine(temp, "quake.cfg");
@@ -411,6 +411,8 @@ static Task StaleGlobalConfigImportsNewestMod()
         "bind \"1\" \"impulse 1\"",
         "bind \"\\\" \"+mlook\"",
         "_cl_color \"0\"",
+        "seta \"mod_one\" \"1\"",
+        "seta \"mod_two\" \"2\"",
         "_cl_name \"Old Player\""));
     File.SetLastWriteTimeUtc(globalPath, DateTime.UtcNow.AddMinutes(-2));
 
@@ -433,11 +435,13 @@ static Task StaleGlobalConfigImportsNewestMod()
     }, globalPath);
 
     var content = File.ReadAllText(globalPath);
-    AssertStringContains("bind \"1\" \"impulse 42\"", content);
+    AssertStringContains("bind \"1\" \"impulse 1\"", content);
     AssertStringContains("bind \"\\\" \"+mlook\"", content);
-    AssertStringContains("_cl_color \"17\"", content);
-    AssertStringContains("sensitivity \"7\"", content);
-    AssertStringNotContains("bind \"\\\" +mlook", content);
+    AssertStringContains("_cl_color \"0\"", content);
+    AssertStringContains("_cl_name \"Old Player\"", content);
+    AssertStringNotContains("sensitivity \"7\"", content);
+    AssertStringContains("mod_one", content);
+    AssertStringContains("mod_two", content);
     return Task.CompletedTask;
 }
 

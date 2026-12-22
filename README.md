@@ -27,7 +27,7 @@ Avalonia launcher for a [Quakespasm VR](https://github.com/ObeseCatLord/Quakespa
 
 The `Global cfg` toggle is enabled by default. When enabled, the launcher writes `quake.cfg` beside the launcher executable and adds `-postcfg <path-to-quake.cfg> -writepostcfg` to the generated command.
 
-That file is the cross-mod profile used in place of each mod's `config.cfg` for persisted bindings and archived cvars. The launcher loads it with `-postcfg` and enables engine-side writes with `-writepostcfg`, so Quake saves changes directly to the global file on shutdown and before an in-process mod switch. As a compatibility fallback for older engines, the launcher also imports a newer mod `config.cfg` before launch. The launcher forces `r_oldwater "0"` in the profile to keep the fixed water renderer active across mod switches. It includes the previous `id1/autoexec.cfg` VR binds:
+That file is the cross-mod profile used in place of each mod's `config.cfg` for persisted bindings and archived cvars. The launcher loads it with `-postcfg` and enables engine-side writes with `-writepostcfg`, so Quake saves changes directly to the global file on shutdown and before an in-process mod switch. A mod's `config.cfg` is only used to create the global file the first time; after that a newer one never replaces it. The launcher forces `r_oldwater "0"` in the profile to keep the fixed water renderer active across mod switches. It includes the previous `id1/autoexec.cfg` VR binds:
 
 ```cfg
 bind "VR_RIGHT_STICK_UP" "+vr_weaponmenu"
