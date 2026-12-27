@@ -22,6 +22,8 @@ var tests = new (string Name, Func<Task> Run)[]
     ("game locator checks published launcher parent", GameLocatorChecksParent),
     ("update helper finds platform executables", UpdateHelperFindsPlatformExecutables),
     ("discovery finds quake content directories", DiscoveryFindsMods),
+    ("discovery finds the mods folder", DiscoveryFindsModsFolder),
+    ("updates follow a mod into the mods folder", UpdateFollowsModsFolder),
     ("VR launch leaves the library path alone for a packaged 2.x runtime", PackagedRuntimeKeepsLibraryPath),
     ("ARM64 discovery selects a native engine and rejects x86 payloads", Arm64DiscoverySelectsNativeEngine),
     ("update service applies file and extract manifest entries", UpdateServiceAppliesManifest),
@@ -567,6 +569,29 @@ static Task DiscoveryFindsMods()
     return Task.CompletedTask;
 }
 
+static Task DiscoveryFindsModsFolder()
+{
+    var temp = CreateTempDirectory();
+    foreach (var mod in new[] { "id1", "both", Path.Combine("mods", "both"), Path.Combine("mods", "inside"), Path.Combine("mods", "id1") })
+    {
+        Directory.CreateDirectory(Path.Combine(temp, mod));
+        File.WriteAllText(Path.Combine(temp, mod, "pak0.pak"), "");
+    }
+    Directory.CreateDirectory(Path.Combine(temp, "mods", "empty"));
+
+    var mods = new DiscoveryService().FindMods(temp);
+    AssertEqual("id1,both,inside", string.Join(",", mods.Select(mod => mod.Name)));
+    AssertEqual(Path.Combine(temp, "id1"), mods[0].Path);
+    AssertEqual(Path.Combine(temp, "both"), mods[1].Path);
+    AssertEqual(Path.Combine(temp, "mods", "inside"), mods[2].Path);
+
+    AssertEqual(Path.Combine(temp, "mods", "inside"), DiscoveryService.GetModDirectory(temp, "inside"));
+    AssertEqual(Path.Combine(temp, "both"), DiscoveryService.GetModDirectory(temp, "both"));
+    AssertEqual(Path.Combine(temp, "id1"), DiscoveryService.GetModDirectory(temp, "id1"));
+    AssertEqual(Path.Combine(temp, "unknown"), DiscoveryService.GetModDirectory(temp, "unknown"));
+    return Task.CompletedTask;
+}
+
 static Task GameLocatorChecksParent()
 {
     var game = CreateTempDirectory();
@@ -683,6 +708,31 @@ static async Task UpdateServiceAppliesManifest()
     AssertEqual(1, deletedDestinationExtract.Checked);
     AssertEqual(1, deletedDestinationExtract.Updated);
     AssertEqual("pak", await File.ReadAllTextAsync(Path.Combine(target, "mods-out-copy", "sample", "pak0.pak")));
+}
+
+static async Task UpdateFollowsModsFolder()
+{
+    var source = CreateTempDirectory();
+    var target = CreateTempDirectory();
+    Directory.CreateDirectory(Path.Combine(source, "content"));
+    File.WriteAllText(Path.Combine(source, "content", "pak0.pak"), "new");
+    ZipFile.CreateFromDirectory(Path.Combine(source, "content"), Path.Combine(source, "sample.zip"));
+    File.WriteAllText(Path.Combine(source, "extra"), "extra");
+    var zipHash = await Sha256(Path.Combine(source, "sample.zip"));
+    var extraHash = await Sha256(Path.Combine(source, "extra"));
+    File.WriteAllText(Path.Combine(source, "manifest.tsv"), string.Join('\n',
+        $"{zipHash}\textract\tsample.zip\tmoved",
+        $"{extraHash}\tfile\textra\tmoved/maps/extra.bsp",
+        $"{zipHash}\textract\tsample.zip\tfresh"));
+    Directory.CreateDirectory(Path.Combine(target, "mods", "moved"));
+
+    var options = new UpdateOptions(target, new Uri(source + Path.DirectorySeparatorChar).AbsoluteUri);
+    AssertEqual(3, (await new UpdateService().RunAsync(options)).Updated);
+    AssertEqual("new", File.ReadAllText(Path.Combine(target, "mods", "moved", "pak0.pak")));
+    AssertEqual("extra", File.ReadAllText(Path.Combine(target, "mods", "moved", "maps", "extra.bsp")));
+    AssertFalse(Directory.Exists(Path.Combine(target, "moved")), "a moved mod must not be installed twice");
+    AssertEqual("new", File.ReadAllText(Path.Combine(target, "fresh", "pak0.pak")));
+    AssertEqual(0, (await new UpdateService().RunAsync(options)).Updated);
 }
 
 static async Task UpdateReplacesSymlink()

@@ -11,7 +11,7 @@ Avalonia launcher for a [Quakespasm VR](https://github.com/ObeseCatLord/Quakespa
 ## Features
 
 - Detects engines beside the game files: `quakespasm-openvr`, `quakespasm-openvr.bin`, `quakespasm-openvr.exe`, and `quakespasm.exe`. On Linux ARM64 it prefers a native `linux-arm64` package and does not offer known x86 engine payloads.
-- Detects mod folders and symlinked mod folders, including `id1`, mission packs, and custom mods.
+- Detects mod folders and symlinked mod folders, including `id1`, mission packs, and custom mods, both beside `id1` and in a `mods` folder. A mod moved into `mods` is updated there.
 - Supports singleplayer, join multiplayer, host listen server, and host dedicated server modes.
 - Provides an editable saved-server dropdown for multiplayer addresses, with save and delete controls.
 - Provides one `Run update` action with the update URL and log in the Updates section. There is no built-in update server or default multiplayer server: set the update URL (an HTTPS folder holding a manifest, see below) and add your own servers.

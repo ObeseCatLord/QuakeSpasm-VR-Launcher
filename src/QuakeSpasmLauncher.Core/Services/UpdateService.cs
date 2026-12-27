@@ -91,7 +91,7 @@ public sealed class UpdateService
                       Path.GetFileName(entry.DestinationPath).StartsWith("quakespasm-openvr", StringComparison.OrdinalIgnoreCase)
                         ? UpdateCategory.Engine : UpdateCategory.Other;
                 var isNewMod = entry.Action == "extract" &&
-                    !Directory.Exists(Path.Combine(targetDirectory, entry.DestinationPath));
+                    !Directory.Exists(GetDestination(targetDirectory, entry));
                 available.Add(new AvailableUpdate(entry.SourcePath, entry.DestinationPath, category, isNewMod));
             }
         }
@@ -101,7 +101,7 @@ public sealed class UpdateService
 
     private static async Task<bool> IsFileCurrentAsync(string targetDirectory, ManifestEntry entry, CancellationToken cancellationToken)
     {
-        var destination = Path.Combine(targetDirectory, entry.DestinationPath);
+        var destination = GetDestination(targetDirectory, entry);
         return File.Exists(destination) && string.Equals(
             await HashFileAsync(destination, cancellationToken).ConfigureAwait(false), entry.ExpectedHash, StringComparison.OrdinalIgnoreCase);
     }
@@ -112,7 +112,7 @@ public sealed class UpdateService
     private static async Task<bool> IsExtractCurrentAsync(string targetDirectory, string stateDirectory, ManifestEntry entry, CancellationToken cancellationToken)
     {
         var marker = GetExtractMarker(stateDirectory, entry);
-        return Directory.Exists(Path.Combine(targetDirectory, entry.DestinationPath)) && File.Exists(marker) &&
+        return Directory.Exists(GetDestination(targetDirectory, entry)) && File.Exists(marker) &&
             string.Equals((await File.ReadAllTextAsync(marker, cancellationToken).ConfigureAwait(false)).Trim(),
                 entry.ExpectedHash, StringComparison.OrdinalIgnoreCase);
     }
@@ -291,7 +291,7 @@ public sealed class UpdateService
         IProgress<string>? progress,
         CancellationToken cancellationToken)
     {
-        var destination = Path.Combine(targetDirectory, entry.DestinationPath);
+        var destination = GetDestination(targetDirectory, entry);
         if (await IsFileCurrentAsync(targetDirectory, entry, cancellationToken).ConfigureAwait(false))
         {
             EnsureExecutableBitIfNeeded(destination, entry.DestinationPath);
@@ -323,7 +323,7 @@ public sealed class UpdateService
         IProgress<string>? progress,
         CancellationToken cancellationToken)
     {
-        var destination = Path.Combine(targetDirectory, entry.DestinationPath);
+        var destination = GetDestination(targetDirectory, entry);
         var marker = GetExtractMarker(stateDirectory, entry);
         if (await IsExtractCurrentAsync(targetDirectory, stateDirectory, entry, cancellationToken).ConfigureAwait(false))
         {
@@ -463,6 +463,22 @@ public sealed class UpdateService
         // an unqualified entry replace a native executable with an x86-64 payload.
         return !runtimeIdentifier.Equals("linux-arm64", StringComparison.OrdinalIgnoreCase) ||
             entry.Action != "file" || !IsArchitectureSensitiveDestination(entry.DestinationPath);
+    }
+
+    /// <summary>
+    /// A mod the player moved into the mods folder is updated there instead of
+    /// being installed a second time beside id1.
+    /// </summary>
+    private static string GetDestination(string targetDirectory, ManifestEntry entry)
+    {
+        var parts = entry.DestinationPath.Split(['/', '\\'], 2, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0 || (parts.Length == 1 && entry.Action != "extract"))
+        {
+            return Path.Combine(targetDirectory, entry.DestinationPath);
+        }
+
+        var directory = DiscoveryService.GetModDirectory(targetDirectory, parts[0]);
+        return parts.Length == 1 ? directory : Path.Combine(directory, parts[1]);
     }
 
     private static bool IsArchitectureSensitiveDestination(string destinationPath)

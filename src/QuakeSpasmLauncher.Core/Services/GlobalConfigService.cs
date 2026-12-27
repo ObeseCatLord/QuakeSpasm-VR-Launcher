@@ -305,7 +305,7 @@ public sealed class GlobalConfigService
         }
 
         var modName = string.IsNullOrWhiteSpace(settings.ModName) ? "id1" : settings.ModName.Trim();
-        return Path.Combine(Path.GetFullPath(settings.GameDirectory), modName, ModConfigFileName);
+        return Path.Combine(DiscoveryService.GetModDirectory(Path.GetFullPath(settings.GameDirectory), modName), ModConfigFileName);
     }
 
     private static string? FindNewestModConfig(string gameDirectory)
@@ -322,7 +322,14 @@ public sealed class GlobalConfigService
             candidates.Add(baseConfig);
         }
 
-        foreach (var directory in Directory.EnumerateDirectories(gameDirectory))
+        var directories = Directory.EnumerateDirectories(gameDirectory);
+        var modsDirectory = Path.Combine(gameDirectory, DiscoveryService.ModsFolderName);
+        if (Directory.Exists(modsDirectory))
+        {
+            directories = directories.Concat(Directory.EnumerateDirectories(modsDirectory));
+        }
+
+        foreach (var directory in directories)
         {
             var config = Path.Combine(directory, ModConfigFileName);
             if (File.Exists(config))

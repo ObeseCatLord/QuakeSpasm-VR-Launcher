@@ -5,6 +5,8 @@ namespace QuakeSpasmLauncher.Core.Services;
 
 public sealed class DiscoveryService
 {
+    public const string ModsFolderName = "mods";
+
     private static readonly string[] EngineNames =
     [
         "quakespasm-openvr",
@@ -74,11 +76,54 @@ public sealed class DiscoveryService
             return [];
         }
 
+        // The engine finds a mod beside id1 or in the mods folder by the same
+        // name; one entry stands for both.
         var mods = new List<GameMod>();
-        foreach (var directory in Directory.EnumerateDirectories(gameDirectory))
+        AddMods(gameDirectory, mods, inModsFolder: false);
+        var modsDirectory = Path.Combine(gameDirectory, ModsFolderName);
+        if (Directory.Exists(modsDirectory))
+        {
+            try
+            {
+                AddMods(modsDirectory, mods, inModsFolder: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // An unreadable mods folder must not hide the other games.
+            }
+        }
+
+        return mods
+            .OrderByDescending(mod => mod.IsVanilla)
+            .ThenBy(mod => mod.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    /// <summary>
+    /// The folder of a mod: beside id1 when it exists there, otherwise in the
+    /// mods folder. A mod found in neither is expected beside id1.
+    /// </summary>
+    public static string GetModDirectory(string gameDirectory, string modName)
+    {
+        var direct = Path.Combine(gameDirectory, modName);
+        var inMods = Path.Combine(gameDirectory, ModsFolderName, modName);
+        return !modName.Equals("id1", StringComparison.OrdinalIgnoreCase) && !Directory.Exists(direct) && Directory.Exists(inMods)
+            ? inMods
+            : direct;
+    }
+
+    private static void AddMods(string parent, List<GameMod> mods, bool inModsFolder)
+    {
+        foreach (var directory in Directory.EnumerateDirectories(parent))
         {
             var info = new DirectoryInfo(directory);
             if (info.Name.StartsWith(".", StringComparison.Ordinal) || info.Name.Equals("quakespasm-launcher", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (inModsFolder && (info.Name.Equals("id1", StringComparison.OrdinalIgnoreCase) ||
+                mods.Any(mod => mod.Name.Equals(info.Name, StringComparison.OrdinalIgnoreCase))))
             {
                 continue;
             }
@@ -91,11 +136,6 @@ public sealed class DiscoveryService
 
             mods.Add(new GameMod(info.Name, info.FullName, info.Name.Equals("id1", StringComparison.OrdinalIgnoreCase), isLink));
         }
-
-        return mods
-            .OrderByDescending(mod => mod.IsVanilla)
-            .ThenBy(mod => mod.Name, StringComparer.OrdinalIgnoreCase)
-            .ToList();
     }
 
     private static IEnumerable<string> GetEngineDirectories(string gameDirectory, Architecture hostArchitecture, bool runningOnLinux)
